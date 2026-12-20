@@ -349,8 +349,8 @@ test('a failed fetch spends the bytes it received, so oversized tarballs can\'t 
   assert.match(review.body, /2 packages weren't inspected/);
 });
 
-test('a tarball node-tar warns on (bad checksum, cut off mid-entry) or with a non-ASCII path is not inspected', async () => {
-  const names = ['sum', 'cut', 'uni', 'twice', 'abs'];
+test('a tarball node-tar warns on (bad checksum, cut off mid-entry, data past its end) or with a non-ASCII path is not inspected', async () => {
+  const names = ['sum', 'cut', 'uni', 'twice', 'abs', 'tail'];
   const s = setup(Object.fromEntries(names.map((n) => [`node_modules/${n}`, pkg(n, '1.0.0')])),
     Object.fromEntries(names.map((n) => [`node_modules/${n}`, pkg(n, '1.0.1')])));
   const plain = (n: string) => gunzipSync(packageTarball(n, '1.0.1'));
@@ -360,15 +360,19 @@ test('a tarball node-tar warns on (bad checksum, cut off mid-entry) or with a no
   const cut = plain('cut').subarray(0, 520);
   // Gzipped twice: npm unzips once and reads the inner gzip as a broken tar, so it must not be unzipped again.
   const twice = packageTarball('twice', '1.0.1', { postinstall: 'x' });
-  for (const [n, body] of [['sum', sum], ['cut', cut], ['twice', twice]] as const) s.registry.tarballs.set(url(n, '1.0.1'), gzipSync(body));
+  // An install script after a single null block: npm's node-tar 7 reads on and extracts it, node-tar 8 drops it.
+  const head = plain('tail');
+  const end = Math.ceil((head.findLastIndex((b) => b !== 0) + 1) / 512) * 512;
+  const tail = Buffer.concat([head.subarray(0, end), Buffer.alloc(512), gunzipSync(packageTarball('tail', '1.0.1', { postinstall: 'x' }))]);
+  for (const [n, body] of [['sum', sum], ['cut', cut], ['twice', twice], ['tail', tail]] as const) s.registry.tarballs.set(url(n, '1.0.1'), gzipSync(body));
   // A filesystem may fold `ſ` (long s) to `s`, or not.
   s.registry.tarballs.set(url('uni', '1.0.1'), tarball({ 'package/package.json': JSON.stringify({ name: 'uni' }), 'package/ſcript.js': '' }));
   // An absolute path is refused even when it also has a `..` segment.
   s.registry.tarballs.set(url('abs', '1.0.1'), tarball({ 'package/package.json': JSON.stringify({ name: 'abs' }), '/package/../x': '' }));
   const review = await s.opened();
 
-  assert.match(review.body, /5 packages weren't inspected/);
-  assert.equal(s.logs.filter((l) => l.msg === 'package fetch failed' && l.error === 'malformed tar archive').length, 5);
+  assert.match(review.body, /6 packages weren't inspected/);
+  assert.equal(s.logs.filter((l) => l.msg === 'package fetch failed' && l.error === 'malformed tar archive').length, 6);
 });
 
 test('on a case-insensitive filesystem two paths are one: such a tarball is not inspected, and any-case manifests count', async () => {
