@@ -572,10 +572,10 @@ export async function lookUpAdvisories(check: DependencyCheck, lookup: (name: st
 
 /**
  * A tar archive's regular files by path below its top folder (`package/` in an npm tarball, though some use another
- * name), read by node-tar's parser, the one npm extracts with. A path with a `..` segment is dropped, as node-tar's
+ * name), read by node-tar's parser (npm 12 extracts with an older major of it). A path with a `..` segment is dropped, as node-tar's
  * unpacker drops it, and a later entry for a path replaces an earlier one. Anything that could land on disk other than
  * as read throws instead, so the package is not inspected: any parser warning (a bad checksum, an unknown format, a
- * truncated entry), an absolute path, any entry type but a file or directory (a link can replace a file), a path with
+ * truncated entry), anything but zeros after the archive's end, an absolute path, any entry type but a file or directory (a link can replace a file), a path with
  * an empty, `.` or backslashed segment, a Windows alias or any character but printable ASCII, two paths that a
  * case-insensitive filesystem (macOS, Windows) would take for one, and a file and a directory at one path.
  */
@@ -619,30 +619,36 @@ export function untar(archive: Buffer): Map<string, Buffer> {
     folded.set(fold, path);
     files.set(path, data);
   };
-  // The parser unzips gzip and zstd it sniffs. npm hands it the fetched body, so it unzips once, and then reads a
-  // layer still compressed as a broken tar; we gunzip first (under the unpacked cap), so such a layer is refused.
+  // node-tar's readers unzip gzip and zstd they sniff. npm hands them the fetched body, so they unzip once, and then
+  // read a layer still compressed as a broken tar; we gunzip first (under the unpacked cap), so such a layer is refused.
   if (archive.subarray(0, 2).equals(Buffer.from([0x1f, 0x8b])) || archive.subarray(0, 4).equals(Buffer.from([0x28, 0xb5, 0x2f, 0xfd]))) {
     throw new Error('malformed tar archive');
   }
-  let failed = false;
-  let open = 0;
-  const parser = new Parser({
-    strict: true,
-    onReadEntry: (entry) => {
-      open++;
-      const chunks: Buffer[] = [];
-      entry.on('data', (c: Buffer) => chunks.push(c));
-      entry.on('end', () => {
-        open--;
-        try { add(entry.type, entry.path, Buffer.concat(chunks)); } catch { failed = true; }
-      });
-    },
-  });
-  parser.on('warn', () => { failed = true; });
-  parser.on('error', () => { failed = true; });
-  parser.end(archive);
-  // An entry cut off by the end of the archive never ends.
-  if (failed || open) throw new Error('malformed tar archive');
+  // Strict: every warning throws. The parser decompresses nothing, so it reads exactly these bytes.
+  const parser = new Parser({ strict: true });
+  let entry: { type: string; path: string } | undefined;
+  let chunks: Uint8Array[] = [];
+  try {
+    parser.push(archive);
+    parser.end();
+    for (let ev; (ev = parser.next()); ) {
+      if (ev.type === 'entry') {
+        if (ev.entry.ignore) continue;
+        entry = ev.entry;
+        chunks = [];
+      } else if (ev.type === 'body') {
+        chunks.push(ev.data);
+      } else if (ev.type === 'entryEnd' && entry) {
+        add(entry.type, entry.path, Buffer.concat(chunks));
+        entry = undefined;
+      }
+    }
+  } catch {
+    throw new Error('malformed tar archive');
+  }
+  // An entry cut off by the end of the archive never ends. node-tar 8 stops at the first null block and drops what
+  // follows; npm 12 extracts with node-tar 7, which reads on past a single one: anything after the end is refused.
+  if (entry || archive.subarray(parser.position).some((b) => b !== 0)) throw new Error('malformed tar archive');
   return files;
 }
 
