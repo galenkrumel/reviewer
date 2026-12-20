@@ -572,7 +572,7 @@ export async function lookUpAdvisories(check: DependencyCheck, lookup: (name: st
 
 /**
  * A tar archive's regular files by path below its top folder (`package/` in an npm tarball, though some use another
- * name), read by node-tar's parser (npm extracts with an older major of it). A path with a `..` segment is dropped, as node-tar's
+ * name), read by node-tar's parser (npm 12 extracts with an older major of it). A path with a `..` segment is dropped, as node-tar's
  * unpacker drops it, and a later entry for a path replaces an earlier one. Anything that could land on disk other than
  * as read throws instead, so the package is not inspected: any parser warning (a bad checksum, an unknown format, a
  * truncated entry), anything but zeros after the archive's end, an absolute path, any entry type but a file or directory (a link can replace a file), a path with
@@ -647,7 +647,7 @@ export function untar(archive: Buffer): Map<string, Buffer> {
     throw new Error('malformed tar archive');
   }
   // An entry cut off by the end of the archive never ends. node-tar 8 stops at the first null block and drops what
-  // follows; npm extracts with node-tar 7, which reads on past a single one: anything after the end is refused.
+  // follows; npm 12 extracts with node-tar 7, which reads on past a single one: anything after the end is refused.
   if (entry || archive.subarray(parser.position).some((b) => b !== 0)) throw new Error('malformed tar archive');
   return files;
 }
