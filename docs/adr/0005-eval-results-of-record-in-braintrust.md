@@ -15,7 +15,7 @@ Braintrust's SDK runs the experiment in our own process. `Eval()` calls `runCase
 
 ## Consequences
 
-- On the free plan, logs and playground data are kept 14 days. Experiments are kept separately, up to 365 days according to Braintrust's retention docs. The plan includes 1 GB of processed data and 10k scores a month; each run uses two scores per case.
+- On the free plan, logs and playground data are kept 14 days. Experiments are kept separately, up to 365 days according to Braintrust's retention docs. The plan includes 1 GB of processed data and 10k scores a month; each run uses two scores per case with expected defects and one per clean control.
 - Braintrust scores lie between 0 and 1, so `unreviewed` and `cost` are recorded as metrics, not scores.
 - The cases go inline from `cases/` with each run. Git versions them, so there's no separate dataset to keep in step.
 - If Braintrust's free plan changes or ends, the cases, scorers and runner are ours. Only the record moves.
