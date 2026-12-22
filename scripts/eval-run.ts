@@ -1,8 +1,7 @@
-// One eval run, shared by eval-reviewer.ts (one case) and eval-experiment.ts (every case as a Phoenix experiment): fetch a
-// case's pinned commits, scope them and run the reviewer, with an LLM span per model call under whatever span is active.
+// One eval run, shared by eval-reviewer.ts (one case) and eval-experiment.ts (every case as a Braintrust experiment):
+// fetch a case's pinned commits, scope them and run the reviewer, reporting each model call to the caller for tracing.
 // A malformed case, an unknown focus, an unsupported url or a missing required environment variable (OPENROUTER_API_KEY
 // and REVIEW_MODEL always, GITHUB_TOKEN for a GitHub url) throws from loadCase, before any run.
-import { SemanticConventions as SC, SpanStatusCode, trace } from '@arizeai/phoenix-otel';
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { openSource } from '../src/git.ts';
@@ -59,13 +58,17 @@ export interface RunResult {
   calls: number;
 }
 
-const json = (key: 'input' | 'output', value: unknown) => key === 'input'
-  ? { [SC.INPUT_VALUE]: JSON.stringify(value), [SC.INPUT_MIME_TYPE]: 'application/json' }
-  : { [SC.OUTPUT_VALUE]: JSON.stringify(value), [SC.OUTPUT_MIME_TYPE]: 'application/json' };
-export { json as spanJson };
+/** One model call, as runCase reports it for tracing. Times are epoch milliseconds; tokens and cost are this call's. */
+export interface ModelCall {
+  start: number; end: number; messages: ChatMessage[]; reply?: unknown; error?: string;
+  model: string; inputTokens: number; outputTokens: number; cost: number;
+}
 
-/** Runs the reviewer on one case. Never throws: a fetching, scoping or reviewer error comes back as `error`. */
-export async function runCase(testCase: EvalCase, dataDir: string): Promise<RunResult> {
+/**
+ * Runs the reviewer on one case. Never throws: a fetching, scoping or reviewer error comes back as `error`.
+ * onCall hears about every model call once it has answered or failed.
+ */
+export async function runCase(testCase: EvalCase, dataDir: string, onCall?: (call: ModelCall) => void): Promise<RunResult> {
   const { apiKey, model, fallbackModel, githubToken } = env();
   // openSource sends the token to the url's host, so it only ever goes to GitHub; a local repository gets none.
   const token = testCase.url.startsWith('file://') ? '' : githubToken;
@@ -85,32 +88,29 @@ export async function runCase(testCase: EvalCase, dataDir: string): Promise<RunR
   // runTools passes the same growing array on every turn, so the last one seen is the whole conversation.
   let transcript: ChatMessage[] = [];
   let calls = 0;
-  // Looked up per run, so it uses whichever provider the caller registered (register() or runExperiment).
-  const tracer = trace.getTracer('reviewer-eval');
 
-  // Tool results show up in the next call's input messages, so there are no separate tool spans.
-  const chat: Chat = (messages, tools) => tracer.startActiveSpan('chat', async (span) => {
+  // Tool results show up in the next call's input messages, so there is nothing to report for tools on their own.
+  const chat: Chat = async (messages, tools) => {
     transcript = messages;
     calls++;
     const before = { input: usage.inputTokens, output: usage.outputTokens, cost: usage.cost };
-    span.setAttributes({ [SC.OPENINFERENCE_SPAN_KIND]: 'LLM', [SC.LLM_MODEL_NAME]: model, ...json('input', messages) });
+    const start = Date.now();
+    let reply: unknown;
+    let error: string | undefined;
     try {
-      const reply = await metered(messages, tools);
-      span.setAttributes({
-        ...json('output', reply), [SC.LLM_MODEL_NAME]: served,
-        [SC.LLM_TOKEN_COUNT_PROMPT]: usage.inputTokens - before.input,
-        [SC.LLM_TOKEN_COUNT_COMPLETION]: usage.outputTokens - before.output,
-        [SC.LLM_COST_TOTAL]: usage.cost - before.cost,
-      });
-      return reply;
+      const r = await metered(messages, tools);
+      reply = r;
+      return r;
     } catch (err) {
-      span.recordException(err as Error);
-      span.setStatus({ code: SpanStatusCode.ERROR });
+      error = err instanceof Error ? err.message : String(err);
       throw err;
     } finally {
-      span.end();
+      onCall?.({
+        start, end: Date.now(), messages, reply, error, model: served, inputTokens: usage.inputTokens - before.input,
+        outputTokens: usage.outputTokens - before.output, cost: usage.cost - before.cost,
+      });
     }
-  });
+  };
 
   const result = () => ({ transcript, usage, calls });
   try {
@@ -146,49 +146,45 @@ export const explain = (s: Score) => [
   ...s.unreviewed.map((t) => `unreviewed "${t}"`),
 ].join('; ');
 
-/** Throws when PHOENIX_API_KEY would go in the clear to a Phoenix endpoint other than this machine. */
-export function checkPhoenixEndpoint(endpoint: string) {
-  if (!process.env.PHOENIX_API_KEY) return;
-  const { protocol, hostname } = new URL(endpoint);
-  if (protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(hostname)) {
-    throw new Error(`Phoenix endpoint ${endpoint} must be https when PHOENIX_API_KEY is set, unless it is this machine`);
-  }
-}
+/** Expected defects found at their minimum severity, out of all expected. */
+export const recall = (s: Score) => {
+  const found = Object.values(s.matched).filter((m) => m.severityOk).length;
+  return { found, of: Object.keys(s.matched).length + s.missed.length };
+};
 
 /**
- * One case's run in an experiment: its error when the run failed, else each evaluator's score and label by name, and
- * what it cost either way.
+ * One case's run in an experiment: its error when the run failed, else its score against the answer key (undefined for
+ * a case without one), and what it cost either way.
  */
-export interface SummaryRow {
-  caseId: string;
-  error: string | null;
-  cost: number;
-  evals: Record<string, { score?: number | null; label?: string | null }>;
-}
+export interface SummaryRow { caseId: string; error: string | null; cost: number; score?: Score }
 /** Where an experiment came from, as its metadata records it. */
 export interface Provenance { commit: string; dirty: boolean; runUrl: string | null }
 
-/** An experiment's result as Markdown: a header linking to Phoenix and a row per case, for a CI job summary. */
+/** An experiment's result as Markdown: a header linking to the experiment and a row per case, for a CI job summary. */
 export function experimentSummary(
-  head: { name: string; model: string; url: string } & Provenance, rows: SummaryRow[],
+  head: { name: string; model: string; url?: string } & Provenance, rows: SummaryRow[],
 ): string {
   const cell = (s: string) => s.replace(/\s+/g, ' ').replace(/\|/g, '\\|');
   const sorted = [...rows].sort((a, b) => a.caseId.localeCompare(b.caseId));
-  const passed = sorted.filter((r) => !r.error && r.evals.passes?.score === 1).length;
+  const passed = sorted.filter((r) => !r.error && r.score?.outcome === 'pass').length;
   const failed = sorted.filter((r) => r.error).length;
   const cost = sorted.reduce((sum, r) => sum + r.cost, 0);
+  const links = [head.url && `[Braintrust experiment](${head.url})`, head.runUrl && `[Actions run](${head.runUrl})`];
   return [
     `### Eval: ${cell(head.name)}`,
     '',
-    `Model \`${cell(head.model)}\` at commit \`${head.commit.slice(0, 7)}\`${head.dirty ? ' with uncommitted changes' : ''}` +
-      ` · [Phoenix experiment](${head.url})${head.runUrl ? ` · [Actions run](${head.runUrl})` : ''}`,
+    [`Model \`${cell(head.model)}\` at commit \`${head.commit.slice(0, 7)}\`${head.dirty ? ' with uncommitted changes' : ''}`,
+      ...links.filter(Boolean)].join(' · '),
     '',
     `**Passed ${passed} of ${sorted.length}**${failed ? ` · ${failed} failed ${failed === 1 ? 'run' : 'runs'}` : ''} · $${cost.toFixed(4)}`,
     '',
     '| Case | Result | Recall | Unreviewed | Cost |',
     '|---|---|---|---|---|',
-    ...sorted.map(({ caseId, error, cost, evals: e }) => error
-      ? `| ${caseId} | run failed: ${cell(error.slice(0, 200))} | | | $${cost.toFixed(4)} |`
-      : `| ${caseId} | ${e.passes?.label ?? ''} | ${e.recall?.label ?? ''} | ${e.unreviewed?.score ?? ''} | $${cost.toFixed(4)} |`),
+    ...sorted.map(({ caseId, error, cost, score: s }) => {
+      const row = (...cells: (string | number)[]) => `| ${[caseId, ...cells, `$${cost.toFixed(4)}`].join(' | ')} |`;
+      if (error) return row(`run failed: ${cell(error.slice(0, 200))}`, '', '');
+      const r = s && recall(s);
+      return row(s?.outcome ?? 'no answer key', r?.of ? `${r.found}/${r.of}` : '', s?.unreviewed.length ?? '');
+    }),
   ].join('\n') + '\n';
 }

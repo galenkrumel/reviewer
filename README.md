@@ -249,5 +249,5 @@ The parser accepts a strict YAML subset: top-level `key: value`, flow lists `[a,
 >
 `reviewer` is measured against a fixed set of past pull requests in cases/: 14 real PRs, 10 with known defects (correctness, security, architecture, performance) and 4 clean controls. Each case carries an answer key — the defects anchored to file and line, a minimum severity, and which extra findings are acceptable or forbidden.
 >
-Scoring is done in code (scripts/eval-score.ts), not by an LLM judge: pass rate, defect recall, noise on the clean controls, and cost per run. Runs are recorded as Arize Phoenix experiments (scripts/eval-experiment.ts) so models and prompt changes can be compared side by side before they ship.
+Scoring is done in code (scripts/eval-score.ts), not by an LLM judge: pass rate, defect recall, noise on the clean controls, and cost per run. Runs are recorded as Braintrust experiments (scripts/eval-experiment.ts) so models and prompt changes can be compared side by side before they ship.
 >
