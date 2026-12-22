@@ -79,6 +79,8 @@ const keyed = (name: string, evaluate: (key: AnswerKey, out: Output) => Result) 
 
 // The case each run belongs to, keyed as runs name their example: its nodeId, or its id on servers older than nodeId.
 const caseOf = new Map<string, string>();
+// What each case's run cost, failed or not: a failed run throws before the cost evaluator, but it was still billed.
+const costOf = new Map<string, number>();
 const experiment = await runExperiment({
   dataset: { datasetId },
   experimentName,
@@ -92,7 +94,8 @@ const experiment = await runExperiment({
     if (nodeId ?? id) caseOf.set((nodeId ?? id)!, local.caseId);
     // A directory per case: runs go five at a time, and concurrent fetches into one repository copy would collide.
     const run = await runCase(local.testCase, join(tmpdir(), 'reviewer-eval', local.caseId));
-    // Thrown, so Phoenix shows the run as failed; what it cost so far is only in the error and the trace.
+    costOf.set(local.caseId, run.usage.cost);
+    // Thrown, so Phoenix shows the run as failed; what it cost so far is in the error, the trace and the summary.
     if (!run.findings) throw new Error(`${run.error} (after ${run.calls} calls, $${run.usage.cost.toFixed(4)})`);
     const servedModels = run.usage.models;
     return {
@@ -121,13 +124,17 @@ const experiment = await runExperiment({
   ],
 });
 
-const rows: SummaryRow[] = Object.values(experiment.runs).map((run) => ({
-  caseId: caseOf.get(run.datasetExampleId) ?? run.datasetExampleId,
-  error: run.error,
-  evals: Object.fromEntries((experiment.evaluationRuns ?? [])
-    .filter((e) => e.experimentRunId === run.id && e.result)
-    .map((e) => [e.name, e.result!])),
-}));
+const rows: SummaryRow[] = Object.values(experiment.runs).map((run) => {
+  const caseId = caseOf.get(run.datasetExampleId) ?? run.datasetExampleId;
+  return {
+    caseId,
+    error: run.error,
+    cost: costOf.get(caseId) ?? 0,
+    evals: Object.fromEntries((experiment.evaluationRuns ?? [])
+      .filter((e) => e.experimentRunId === run.id && e.result)
+      .map((e) => [e.name, e.result!])),
+  };
+});
 const summary = experimentSummary({
   name: experimentName, model, ...provenance, url: getExperimentUrl({ baseUrl: baseUrl!, datasetId, experimentId: experiment.id }),
 }, rows);
