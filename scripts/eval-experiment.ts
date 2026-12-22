@@ -3,6 +3,8 @@
 // Usage: OPENROUTER_API_KEY=… REVIEW_MODEL=… GITHUB_TOKEN="$(gh auth token)" node scripts/eval-experiment.ts [name]
 // name defaults to REVIEW_MODEL. Phoenix is PHOENIX_COLLECTOR_ENDPOINT (or the phoenix-client's other variables),
 // default http://localhost:6006, and must be running.
+// Experiments of record run in CI, from .github/workflows/eval.yml, into Phoenix Cloud (docs/adr/0004). A local run is
+// for trying something out; point it at a local Phoenix, not the shared space.
 // First the cases are uploaded as the dataset "reviewer-cases", one example per case with its id: input is the case,
 // expected output its answer key. Phoenix versions the dataset, so an edited case is a new version, not a new dataset.
 // Then each case runs as in eval-reviewer.ts (see eval-run.ts), five at a time, and is scored by code-only evaluators:
@@ -11,23 +13,40 @@
 //   unreviewed  how many findings match neither a defect nor a ruled extra, so a human still has to look at them
 //   cost        what OpenRouter billed, in USD, with the calls and served models in its metadata
 // A run whose fetching, scoping or reviewer failed shows as failed in Phoenix, with its error, calls and cost, unscored.
+// The experiment's metadata records where it came from: the commit, whether the working tree had changes, and the
+// Actions run (null outside CI). At the end a table of every case's result is printed, and also appended to the job
+// summary when GITHUB_STEP_SUMMARY is set. Any failed run makes the script exit 1, once everything is recorded.
 import { getMergedOptions } from '@arizeai/phoenix-client';
 import { createDataset } from '@arizeai/phoenix-client/datasets';
 import { asExperimentEvaluator, runExperiment } from '@arizeai/phoenix-client/experiments';
-import { readdirSync } from 'node:fs';
+import { getExperimentUrl } from '@arizeai/phoenix-client/utils/urlUtils';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Finding } from '../src/store.ts';
-import { checkPhoenixEndpoint, explain, fellBack, loadCase, reviewModel, runCase } from './eval-run.ts';
+import {
+  checkPhoenixEndpoint, experimentSummary, explain, fellBack, loadCase, reviewModel, runCase, type Provenance, type SummaryRow,
+} from './eval-run.ts';
 import { score, type AnswerKey } from './eval-score.ts';
 
 const DATASET = 'reviewer-cases';
 const CASES = join(import.meta.dirname, '..', 'cases');
 
 const model = reviewModel();
-const experimentName = process.argv[2] ?? model;
+// || rather than ??: the eval workflow passes an empty name when none was given.
+const experimentName = process.argv[2] || model;
 // The client sends PHOENIX_API_KEY to its base url, which it resolves from several variables; check what it resolved.
-checkPhoenixEndpoint(getMergedOptions().baseUrl!);
+const { baseUrl } = getMergedOptions();
+checkPhoenixEndpoint(baseUrl!);
+
+const git = (...args: string[]) => execFileSync('git', args, { cwd: import.meta.dirname, encoding: 'utf8' }).trim();
+const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_STEP_SUMMARY } = process.env;
+const provenance: Provenance = {
+  commit: git('rev-parse', 'HEAD'),
+  dirty: git('status', '--porcelain') !== '',
+  runUrl: GITHUB_RUN_ID ? `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}` : null,
+};
 
 const cases = readdirSync(CASES).filter((f) => f.endsWith('.json')).sort().map((f) => loadCase(join(CASES, f)));
 const byId = new Map(cases.map((c) => [c.caseId, c]));
@@ -58,15 +77,19 @@ const evaluator = (name: string, evaluate: (out: Output, key?: AnswerKey) => Res
 const keyed = (name: string, evaluate: (key: AnswerKey, out: Output) => Result) =>
   evaluator(name, (out, key) => key ? evaluate(key, out) : { score: null, label: 'no answer key' });
 
-await runExperiment({
+// The case each run belongs to, keyed as runs name their example: its nodeId, or its id on servers older than nodeId.
+const caseOf = new Map<string, string>();
+const experiment = await runExperiment({
   dataset: { datasetId },
   experimentName,
-  experimentMetadata: { model, fallbackModel: process.env.REVIEW_FALLBACK_MODEL || null },
+  experimentMetadata: { model, fallbackModel: process.env.REVIEW_FALLBACK_MODEL || null, ...provenance },
   concurrency: 5,
   task: async (example) => {
     // The local case, not the example's input as Phoenix sent it back: its id becomes a directory, so only checked ids.
     const local = byId.get((example.input as { case: string }).case);
     if (!local) throw new Error(`no case in cases/ for example ${JSON.stringify(example.input.case)}`);
+    const { id, nodeId } = example as { id?: string; nodeId?: string };
+    if (nodeId ?? id) caseOf.set((nodeId ?? id)!, local.caseId);
     // A directory per case: runs go five at a time, and concurrent fetches into one repository copy would collide.
     const run = await runCase(local.testCase, join(tmpdir(), 'reviewer-eval', local.caseId));
     // Thrown, so Phoenix shows the run as failed; what it cost so far is only in the error and the trace.
@@ -97,3 +120,18 @@ await runExperiment({
     })),
   ],
 });
+
+const rows: SummaryRow[] = Object.values(experiment.runs).map((run) => ({
+  caseId: caseOf.get(run.datasetExampleId) ?? run.datasetExampleId,
+  error: run.error,
+  evals: Object.fromEntries((experiment.evaluationRuns ?? [])
+    .filter((e) => e.experimentRunId === run.id && e.result)
+    .map((e) => [e.name, e.result!])),
+}));
+const summary = experimentSummary({
+  name: experimentName, model, ...provenance, url: getExperimentUrl({ baseUrl: baseUrl!, datasetId, experimentId: experiment.id }),
+}, rows);
+console.log(summary);
+if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, summary);
+// A failed run says nothing about the reviewer, so it fails the job; a low pass rate is a result, not a failure.
+if (rows.some((r) => r.error)) process.exitCode = 1;
