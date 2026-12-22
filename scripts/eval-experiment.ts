@@ -23,7 +23,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Finding } from '../src/store.ts';
 import {
-  experimentSummary, explain, fellBack, loadCase, recall, reviewModel, runCase, type EvalCase, type Provenance, type SummaryRow,
+  checkKeyEndpoints, experimentSummary, explain, fellBack, loadCase, recall, reviewModel, runCase, type EvalCase, type Provenance, type SummaryRow,
 } from './eval-run.ts';
 import { score, type AnswerKey } from './eval-score.ts';
 
@@ -36,6 +36,8 @@ const experimentName = process.argv[2] || model;
 const trials = Number(process.env.EVAL_TRIALS || 1);
 if (!Number.isInteger(trials) || trials < 1 || trials > 10) throw new Error('EVAL_TRIALS must be a whole number from 1 to 10');
 const send = Boolean(process.env.BRAINTRUST_API_KEY);
+// The SDK sends BRAINTRUST_API_KEY to the app url to log in and to the api url with every upload.
+if (send) checkKeyEndpoints(process.env, ['BRAINTRUST_APP_URL', 'BRAINTRUST_API_URL']);
 
 const git = (...args: string[]) => execFileSync('git', args, { cwd: import.meta.dirname, encoding: 'utf8' }).trim();
 const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_STEP_SUMMARY } = process.env;

@@ -146,6 +146,21 @@ export const explain = (s: Score) => [
   ...s.unreviewed.map((t) => `unreviewed "${t}"`),
 ].join('; ');
 
+/**
+ * Throws when an endpoint an API key goes to, named by an environment variable, is set to anything but https, or to
+ * plain http on anything but this machine. An unset variable is fine: the SDK's default is https.
+ */
+export function checkKeyEndpoints(env: Record<string, string | undefined>, names: string[]) {
+  for (const name of names) {
+    const value = env[name];
+    if (!value) continue;
+    const { protocol, hostname } = new URL(value);
+    if (protocol !== 'https:' && !(protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(hostname))) {
+      throw new Error(`${name} must be https, or http only to this machine, since the API key is sent to it`);
+    }
+  }
+}
+
 /** Expected defects found at their minimum severity, out of all expected. */
 export const recall = (s: Score) => {
   const found = Object.values(s.matched).filter((m) => m.severityOk).length;
