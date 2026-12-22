@@ -1,0 +1,57 @@
+# Runs every case in cases/ as one experiment in Phoenix Cloud, from the commit it is started on: these are the eval
+# results of record (docs/adr/0004). See scripts/eval-experiment.ts for what runs and how it is scored.
+#
+# Start it from the Actions tab, or:
+#   gh workflow run eval.yml -f model=<OpenRouter model ID> [-f name=<experiment name>] [-f fallback_model=<ID>] [--ref <branch>]
+#
+# Once, before the first run, in the repository's Settings → Secrets and variables → Actions:
+#   variable PHOENIX_COLLECTOR_ENDPOINT  the Phoenix Cloud space's hostname, https://app.phoenix.arize.com/s/<space>
+#   secret   PHOENIX_API_KEY             a system API key for that space
+#   secret   OPENROUTER_API_KEY          the key the reviewer's model calls are billed to
+name: Eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: OpenRouter model ID to review with
+        required: true
+      name:
+        description: Experiment name (defaults to the model ID)
+        required: false
+      fallback_model:
+        description: OpenRouter fallback model ID (optional)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22 # as render.yaml deploys
+          cache: npm
+      - run: npm ci
+      - name: Run the cases as a Phoenix experiment
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          PHOENIX_API_KEY: ${{ secrets.PHOENIX_API_KEY }}
+          PHOENIX_COLLECTOR_ENDPOINT: ${{ vars.PHOENIX_COLLECTOR_ENDPOINT }}
+          # The cases' pinned commits are fetched from this repository; the token only ever goes to github.com.
+          GITHUB_TOKEN: ${{ github.token }}
+          REVIEW_MODEL: ${{ inputs.model }}
+          REVIEW_FALLBACK_MODEL: ${{ inputs.fallback_model }}
+          EXPERIMENT_NAME: ${{ inputs.name }}
+        # Without these the script would fall back to a Phoenix on localhost and fail less clearly.
+        run: |
+          for v in OPENROUTER_API_KEY PHOENIX_API_KEY PHOENIX_COLLECTOR_ENDPOINT; do
+            [ -n "${!v}" ] || { echo "::error::$v is not set: see the setup notes at the top of .github/workflows/eval.yml"; exit 1; }
+          done
+          node scripts/eval-experiment.ts "$EXPERIMENT_NAME"

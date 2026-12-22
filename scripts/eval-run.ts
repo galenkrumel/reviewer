@@ -154,3 +154,38 @@ export function checkPhoenixEndpoint(endpoint: string) {
     throw new Error(`Phoenix endpoint ${endpoint} must be https when PHOENIX_API_KEY is set, unless it is this machine`);
   }
 }
+
+/** One case's run in an experiment: its error when the run failed, else each evaluator's score and label by name. */
+export interface SummaryRow {
+  caseId: string;
+  error: string | null;
+  evals: Record<string, { score?: number | null; label?: string | null }>;
+}
+/** Where an experiment came from, as its metadata records it. */
+export interface Provenance { commit: string; dirty: boolean; runUrl: string | null }
+
+/** An experiment's result as Markdown: a header linking to Phoenix and a row per case, for a CI job summary. */
+export function experimentSummary(
+  head: { name: string; model: string; url: string } & Provenance, rows: SummaryRow[],
+): string {
+  const cell = (s: string) => s.replace(/\s+/g, ' ').replace(/\|/g, '\\|');
+  const sorted = [...rows].sort((a, b) => a.caseId.localeCompare(b.caseId));
+  const passed = sorted.filter((r) => !r.error && r.evals.passes?.score === 1).length;
+  const failed = sorted.filter((r) => r.error).length;
+  const cost = sorted.reduce((sum, r) => sum + (r.evals.cost?.score ?? 0), 0);
+  return [
+    `### Eval: ${cell(head.name)}`,
+    '',
+    `Model \`${cell(head.model)}\` at commit \`${head.commit.slice(0, 7)}\`${head.dirty ? ' with uncommitted changes' : ''}` +
+      ` · [Phoenix experiment](${head.url})${head.runUrl ? ` · [Actions run](${head.runUrl})` : ''}`,
+    '',
+    `**Passed ${passed} of ${sorted.length}**${failed ? ` · ${failed} failed ${failed === 1 ? 'run' : 'runs'}` : ''} · $${cost.toFixed(4)}`,
+    '',
+    '| Case | Result | Recall | Unreviewed | Cost |',
+    '|---|---|---|---|---|',
+    ...sorted.map(({ caseId, error, evals: e }) => error
+      ? `| ${caseId} | run failed: ${cell(error.slice(0, 200))} | | | |`
+      : `| ${caseId} | ${e.passes?.label ?? ''} | ${e.recall?.label ?? ''} | ${e.unreviewed?.score ?? ''} | ` +
+        `${e.cost?.score == null ? '' : `$${e.cost.score.toFixed(4)}`} |`),
+  ].join('\n') + '\n';
+}
