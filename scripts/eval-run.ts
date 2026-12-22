@@ -155,10 +155,14 @@ export function checkPhoenixEndpoint(endpoint: string) {
   }
 }
 
-/** One case's run in an experiment: its error when the run failed, else each evaluator's score and label by name. */
+/**
+ * One case's run in an experiment: its error when the run failed, else each evaluator's score and label by name, and
+ * what it cost either way.
+ */
 export interface SummaryRow {
   caseId: string;
   error: string | null;
+  cost: number;
   evals: Record<string, { score?: number | null; label?: string | null }>;
 }
 /** Where an experiment came from, as its metadata records it. */
@@ -172,7 +176,7 @@ export function experimentSummary(
   const sorted = [...rows].sort((a, b) => a.caseId.localeCompare(b.caseId));
   const passed = sorted.filter((r) => !r.error && r.evals.passes?.score === 1).length;
   const failed = sorted.filter((r) => r.error).length;
-  const cost = sorted.reduce((sum, r) => sum + (r.evals.cost?.score ?? 0), 0);
+  const cost = sorted.reduce((sum, r) => sum + r.cost, 0);
   return [
     `### Eval: ${cell(head.name)}`,
     '',
@@ -183,9 +187,8 @@ export function experimentSummary(
     '',
     '| Case | Result | Recall | Unreviewed | Cost |',
     '|---|---|---|---|---|',
-    ...sorted.map(({ caseId, error, evals: e }) => error
-      ? `| ${caseId} | run failed: ${cell(error.slice(0, 200))} | | | |`
-      : `| ${caseId} | ${e.passes?.label ?? ''} | ${e.recall?.label ?? ''} | ${e.unreviewed?.score ?? ''} | ` +
-        `${e.cost?.score == null ? '' : `$${e.cost.score.toFixed(4)}`} |`),
+    ...sorted.map(({ caseId, error, cost, evals: e }) => error
+      ? `| ${caseId} | run failed: ${cell(error.slice(0, 200))} | | | $${cost.toFixed(4)} |`
+      : `| ${caseId} | ${e.passes?.label ?? ''} | ${e.recall?.label ?? ''} | ${e.unreviewed?.score ?? ''} | $${cost.toFixed(4)} |`),
   ].join('\n') + '\n';
 }
