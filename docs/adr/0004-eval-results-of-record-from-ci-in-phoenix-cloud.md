@@ -4,7 +4,7 @@ Status: accepted (#129).
 
 An eval result counts only if anyone can open it from a link and trace it to the code that produced it. Results of record therefore come from the Eval workflow (`.github/workflows/eval.yml`), started by hand with a model, and go to a Phoenix Cloud space. Each experiment records its commit, whether the working tree had changes, and the Actions run that produced it. The run's job summary shows a row per case and links to the experiment.
 
-Before this, every run started on a laptop and its results lived in that laptop's Phoenix (`~/.phoenix/phoenix.db`). The three experiments from November were only there, with nothing saying which commit they ran. The reviewer is also meant to show what a production-ready app looks like, and "the results are on my machine" isn't an answer a team accepts.
+Before this, every run started on a laptop and its results lived in that laptop's Phoenix (`~/.phoenix/phoenix.db`). The three experiments from November were only there, with nothing saying which commit they ran. A result only one machine holds can't be shared, can't be traced to code, and is lost with that machine.
 
 Local runs still work, for trying a change out against a local Phoenix. They aren't results of record, and they shouldn't go to the shared space.
 
