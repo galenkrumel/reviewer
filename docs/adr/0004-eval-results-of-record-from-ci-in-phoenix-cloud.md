@@ -1,6 +1,6 @@
 # Eval results of record run in CI and live in Phoenix Cloud
 
-Status: accepted (#129).
+Status: superseded by [0005](0005-eval-results-of-record-in-braintrust.md). Phoenix Cloud has been retired; results now go to Braintrust. The rest of this decision stands: results of record come only from the Eval workflow, with their provenance.
 
 An eval result counts only if anyone can open it from a link and trace it to the code that produced it. Results of record therefore come from the Eval workflow (`.github/workflows/eval.yml`), started by hand with a model, and go to a Phoenix Cloud space. Each experiment records its commit, whether the working tree had changes, and the Actions run that produced it. The run's job summary shows a row per case and links to the experiment.
 

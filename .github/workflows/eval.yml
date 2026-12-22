@@ -1,13 +1,13 @@
-# Runs every case in cases/ as one experiment in Phoenix Cloud, from the commit it is started on: these are the eval
-# results of record (docs/adr/0004). See scripts/eval-experiment.ts for what runs and how it is scored.
+# Runs every case in cases/ as one experiment in the Braintrust project "reviewer", from the commit it is started on:
+# these are the eval results of record (docs/adr/0005). See scripts/eval-experiment.ts for what runs and how it is scored.
 #
 # Start it from the Actions tab, or:
-#   gh workflow run eval.yml -f model=<OpenRouter model ID> [-f name=<experiment name>] [-f fallback_model=<ID>] [--ref <branch>]
+#   gh workflow run eval.yml -f model=<OpenRouter model ID> [-f name=<experiment name>] [-f trials=<n>] \
+#     [-f fallback_model=<ID>] [--ref <branch>]
 #
 # Once, before the first run, in the repository's Settings → Secrets and variables → Actions:
-#   variable PHOENIX_COLLECTOR_ENDPOINT  the Phoenix Cloud space's hostname, https://app.phoenix.arize.com/s/<space>
-#   secret   PHOENIX_API_KEY             a system API key for that space
-#   secret   OPENROUTER_API_KEY          the key the reviewer's model calls are billed to
+#   secret BRAINTRUST_API_KEY   a Braintrust API key for the organization that holds the project
+#   secret OPENROUTER_API_KEY   the key the reviewer's model calls are billed to
 name: Eval
 
 on:
@@ -19,6 +19,10 @@ on:
       name:
         description: Experiment name (defaults to the model ID)
         required: false
+      trials:
+        description: How many times to run each case (1 to 10)
+        required: false
+        default: '1'
       fallback_model:
         description: OpenRouter fallback model ID (optional)
         required: false
@@ -39,19 +43,19 @@ jobs:
           node-version: 22 # as render.yaml deploys
           cache: npm
       - run: npm ci
-      - name: Run the cases as a Phoenix experiment
+      - name: Run the cases as a Braintrust experiment
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          PHOENIX_API_KEY: ${{ secrets.PHOENIX_API_KEY }}
-          PHOENIX_COLLECTOR_ENDPOINT: ${{ vars.PHOENIX_COLLECTOR_ENDPOINT }}
+          BRAINTRUST_API_KEY: ${{ secrets.BRAINTRUST_API_KEY }}
           # The cases' pinned commits are fetched from this repository; the token only ever goes to github.com.
           GITHUB_TOKEN: ${{ github.token }}
           REVIEW_MODEL: ${{ inputs.model }}
           REVIEW_FALLBACK_MODEL: ${{ inputs.fallback_model }}
+          EVAL_TRIALS: ${{ inputs.trials }}
           EXPERIMENT_NAME: ${{ inputs.name }}
-        # Without these the script would fall back to a Phoenix on localhost and fail less clearly.
+        # Without BRAINTRUST_API_KEY the script would run without recording anything, so CI refuses to start.
         run: |
-          for v in OPENROUTER_API_KEY PHOENIX_API_KEY PHOENIX_COLLECTOR_ENDPOINT; do
+          for v in OPENROUTER_API_KEY BRAINTRUST_API_KEY; do
             [ -n "${!v}" ] || { echo "::error::$v is not set: see the setup notes at the top of .github/workflows/eval.yml"; exit 1; }
           done
           node scripts/eval-experiment.ts "$EXPERIMENT_NAME"
